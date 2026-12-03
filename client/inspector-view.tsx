@@ -15,7 +15,8 @@ import type {
   BackgroundTaskItem,
   SubagentItem,
 } from "../shared/schemas";
-import { stepStatusColor, stepStatusIcon } from "./timeline-cards";
+import { resolveRunningColor } from "./presentation";
+import { StatusRing, TaskListRow } from "./status-indicators";
 
 export type InspectorTab = "tasks" | "subagents" | "background";
 
@@ -43,10 +44,11 @@ function defaultTab(snapshot: AgentInspectorSnapshot | null): InspectorTab {
 function statusBadgeColors(
   status: string,
   theme: PluginTheme,
+  runningColor: string,
 ): { bg: string; fg: string; label: string } {
   switch (status) {
     case "running":
-      return { bg: theme.colors.surface2, fg: theme.colors.accent, label: "Running" };
+      return { bg: theme.colors.surface2, fg: runningColor, label: "Running" };
     case "completed":
       return { bg: theme.colors.surface2, fg: theme.colors.statusSuccess, label: "Done" };
     case "failed":
@@ -123,8 +125,10 @@ export function InspectorView({
   );
 
   const stepsDone = countCompletedSteps(steps);
+  const hasInProgressSteps = steps.some((step) => step.status === "in_progress");
   const runningSubagents = subagents.filter((s) => s.status === "running").length;
   const runningTasks = tasks.filter((t) => t.status === "running").length;
+  const runningColor = resolveRunningColor(theme);
 
   const handleLoadLog = useCallback(
     async (taskId: string) => {
@@ -266,6 +270,13 @@ export function InspectorView({
         paddingVertical: 14,
         textAlign: "center" as const,
       },
+      loadingRow: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        justifyContent: "center" as const,
+        gap: 8,
+        paddingVertical: 14,
+      },
       card: {
         gap: 6,
         padding: 10,
@@ -307,48 +318,33 @@ export function InspectorView({
         fontWeight: "600" as const,
       },
       progressTrack: {
-        height: 4,
+        height: 3,
         borderRadius: 2,
         backgroundColor: theme.colors.surface2,
         overflow: "hidden" as const,
+        marginBottom: 4,
       },
       progressFill: {
-        height: 4,
+        height: 3,
         borderRadius: 2,
         backgroundColor:
           stepsDone === steps.length && steps.length > 0
             ? theme.colors.statusSuccess
-            : theme.colors.accent,
+            : runningColor,
+      },
+      taskList: {
+        gap: 2,
+        paddingBottom: mode === "panel" ? 12 : 2,
       },
       stepRow: {
-        flexDirection: "row" as const,
-        alignItems: "flex-start" as const,
-        gap: 8,
+        minHeight: 32,
+        justifyContent: "center" as const,
         paddingVertical: 6,
         paddingHorizontal: 8,
-        borderRadius: 7,
+        borderRadius: 6,
       },
       stepRowActive: {
         backgroundColor: theme.colors.surface2,
-      },
-      stepText: {
-        color: theme.colors.foreground,
-        fontSize: 13,
-        lineHeight: 19,
-        flex: 1,
-      },
-      stepTextDone: {
-        color: theme.colors.foregroundMuted,
-        fontSize: 13,
-        lineHeight: 19,
-        flex: 1,
-      },
-      stepTextSkipped: {
-        color: theme.colors.foregroundMuted,
-        textDecorationLine: "line-through" as const,
-        fontSize: 13,
-        lineHeight: 19,
-        flex: 1,
       },
       logBox: {
         padding: 8,
@@ -386,14 +382,15 @@ export function InspectorView({
         fontWeight: "600" as const,
       },
     }),
-    [mode, compact, theme, stepsDone, steps.length],
+    [mode, compact, theme, stepsDone, steps.length, runningColor],
   );
 
-  const tabItems: { id: InspectorTab; label: string; icon: string }[] = [
+  const tabItems: { id: InspectorTab; label: string; icon: string; running: boolean }[] = [
     {
       id: "tasks",
       label: steps.length > 0 ? `Tasks ${stepsDone}/${steps.length}` : "Tasks",
       icon: "ListChecks",
+      running: hasInProgressSteps,
     },
     {
       id: "subagents",
@@ -404,6 +401,7 @@ export function InspectorView({
             ? `Subagents (${subagents.length})`
             : "Subagents",
       icon: "Bot",
+      running: runningSubagents > 0,
     },
     {
       id: "background",
@@ -414,6 +412,7 @@ export function InspectorView({
             ? `Background (${tasks.length})`
             : "Background",
       icon: "Terminal",
+      running: runningTasks > 0,
     },
   ];
 
@@ -423,40 +422,28 @@ export function InspectorView({
     }
     const ratio = Math.round((stepsDone / steps.length) * 100);
     return (
-      <View style={styles.list}>
-        <View style={styles.progressTrack}>
-          <View style={[styles.progressFill, { width: `${ratio}%` }]} />
-        </View>
-        {steps.map((step, index) => {
-          const textStyle =
-            step.status === "skipped"
-              ? styles.stepTextSkipped
-              : step.status === "done"
-                ? styles.stepTextDone
-                : styles.stepText;
-          return (
-            <View
-              key={`${index}:${step.title}`}
-              style={[styles.stepRow, step.status === "in_progress" ? styles.stepRowActive : null]}
-            >
-              <View style={{ paddingTop: 2 }}>
-                <Icon
-                  name={stepStatusIcon(step.status)}
-                  size={14}
-                  color={stepStatusColor(step.status, theme)}
-                />
-              </View>
-              <Text style={textStyle}>{step.title}</Text>
-            </View>
-          );
-        })}
+      <View style={styles.taskList}>
+        {mode === "panel" ? (
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, { width: `${ratio}%` }]} />
+          </View>
+        ) : null}
+        {steps.map((step, index) => (
+          <View
+            key={`${index}:${step.title}`}
+            style={[styles.stepRow, step.status === "in_progress" ? styles.stepRowActive : null]}
+          >
+            <TaskListRow step={step} theme={theme} animateInProgress />
+          </View>
+        ))}
       </View>
     );
   };
 
   const renderSubagentCard = (sub: SubagentItem) => {
     const expanded = Boolean(expandedSubagents[sub.conversationId]);
-    const badge = statusBadgeColors(sub.status, theme);
+    const badge = statusBadgeColors(sub.status, theme, runningColor);
+    const isRunning = sub.status === "running";
     return (
       <View key={sub.conversationId} style={styles.card}>
         <Pressable
@@ -470,7 +457,16 @@ export function InspectorView({
           style={styles.cardRow}
         >
           <View style={styles.cardTitleRow}>
-            <Icon name="Bot" size={14} color={badge.fg} />
+            {isRunning ? (
+              <StatusRing
+                color={runningColor}
+                ringSize={12}
+                frameSize={16}
+                accessibilityLabel={`Running subagent: ${sub.role}`}
+              />
+            ) : (
+              <Icon name="Bot" size={14} color={badge.fg} />
+            )}
             <Text style={styles.cardTitle} numberOfLines={1}>
               {sub.role}
             </Text>
@@ -549,7 +545,8 @@ export function InspectorView({
 
   const renderTaskCard = (task: BackgroundTaskItem) => {
     const expanded = Boolean(expandedTasks[task.taskId]);
-    const badge = statusBadgeColors(task.status, theme);
+    const badge = statusBadgeColors(task.status, theme, runningColor);
+    const isRunning = task.status === "running";
     const logContent = fullLogs[task.taskId] ?? task.logTail ?? "";
     return (
       <View key={task.taskId} style={styles.card}>
@@ -559,11 +556,20 @@ export function InspectorView({
           style={styles.cardRow}
         >
           <View style={styles.cardTitleRow}>
-            <Icon
-              name={task.kind === "timer" || task.kind === "cron" ? "Clock" : "Terminal"}
-              size={14}
-              color={badge.fg}
-            />
+            {isRunning ? (
+              <StatusRing
+                color={runningColor}
+                ringSize={12}
+                frameSize={16}
+                accessibilityLabel={`Running task: ${task.command || task.description}`}
+              />
+            ) : (
+              <Icon
+                name={task.kind === "timer" || task.kind === "cron" ? "Clock" : "Terminal"}
+                size={14}
+                color={badge.fg}
+              />
+            )}
             <Text style={styles.cardTitle} numberOfLines={1}>
               {task.command || task.description}
             </Text>
@@ -639,7 +645,12 @@ export function InspectorView({
 
   const renderActiveTab = () => {
     if (snapshot === null && subState.status === "connecting") {
-      return <Text style={styles.empty}>Loading…</Text>;
+      return (
+        <View style={styles.loadingRow}>
+          <StatusRing color={runningColor} ringSize={12} frameSize={16} />
+          <Text style={styles.metaText}>Loading…</Text>
+        </View>
+      );
     }
     if (activeTab === "tasks") return renderTasks();
     if (activeTab === "subagents") {
@@ -678,7 +689,7 @@ export function InspectorView({
     <View style={styles.container}>
       <View style={styles.header}>
         <View style={styles.headerTitleRow}>
-          <Icon name={headerMeta.icon} size={15} color={theme.colors.accent} />
+          <Icon name={headerMeta.icon} size={15} color={theme.colors.foregroundMuted} />
           <Text style={styles.title}>{headerMeta.title}</Text>
         </View>
         <View style={styles.headerActions}>
@@ -714,11 +725,15 @@ export function InspectorView({
                 onPress={() => setSelectedTab(tab.id)}
                 style={[styles.tab, active ? styles.tabActive : null]}
               >
-                <Icon
-                  name={tab.icon}
-                  size={12}
-                  color={active ? theme.colors.accent : theme.colors.foregroundMuted}
-                />
+                {tab.running ? (
+                  <StatusRing color={runningColor} ringSize={10} frameSize={12} />
+                ) : (
+                  <Icon
+                    name={tab.icon}
+                    size={12}
+                    color={active ? theme.colors.accent : theme.colors.foregroundMuted}
+                  />
+                )}
                 <Text style={active ? styles.tabTextActive : styles.tabText}>{tab.label}</Text>
               </Pressable>
             );

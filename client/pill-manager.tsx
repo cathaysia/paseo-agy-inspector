@@ -1,5 +1,6 @@
 import type {
   PluginButtonContentProps,
+  PluginButtonIcon,
   PluginButtonRegistration,
   PluginClientContext,
 } from "@getpaseo/plugin/client";
@@ -12,6 +13,8 @@ import {
 } from "../shared/parsers";
 import type { AgentSummary } from "../shared/schemas";
 import { type InspectorTab, InspectorView } from "./inspector-view";
+import { RunningPillIcon } from "./status-indicators";
+import { clearAgentSummaries, setAgentSummaries } from "./summary-store";
 
 export const INSPECTOR_PANEL_ID = "agy-inspector";
 
@@ -23,7 +26,7 @@ interface PillDescriptor {
   section: InspectorTab;
   title: string;
   label: string;
-  icon: string;
+  icon: PluginButtonIcon;
 }
 
 function buildPillDescriptors(summary: AgentSummary): PillDescriptor[] {
@@ -31,6 +34,7 @@ function buildPillDescriptors(summary: AgentSummary): PillDescriptor[] {
 
   if (summary.stepsTotal > 0) {
     const label = formatTasksPillLabel(summary);
+    const hasInProgress = summary.activeStepTitle !== null;
     pills.push({
       key: `${summary.agentId}:tasks`,
       id: `agy-tasks-${summary.agentId}`,
@@ -39,7 +43,11 @@ function buildPillDescriptors(summary: AgentSummary): PillDescriptor[] {
       section: "tasks",
       title: summary.activeStepTitle ? `Active: ${summary.activeStepTitle}` : `Tasks (${label})`,
       label,
-      icon: summary.stepsDone === summary.stepsTotal ? "CheckCircle2" : "ListChecks",
+      icon: hasInProgress
+        ? RunningPillIcon
+        : summary.stepsDone === summary.stepsTotal
+          ? "CircleCheck"
+          : "ListChecks",
     });
   }
 
@@ -53,7 +61,7 @@ function buildPillDescriptors(summary: AgentSummary): PillDescriptor[] {
       section: "subagents",
       title: `Subagents (${summary.runningSubagents} working / ${summary.totalSubagents} total)`,
       label,
-      icon: summary.runningSubagents > 0 ? "LoaderCircle" : "Bot",
+      icon: summary.runningSubagents > 0 ? RunningPillIcon : "Bot",
     });
   }
 
@@ -70,7 +78,7 @@ function buildPillDescriptors(summary: AgentSummary): PillDescriptor[] {
           ? `Background work (${summary.runningTasks} running / ${summary.totalTasks} total)`
           : `Background work (${summary.totalTasks} recorded)`,
       label,
-      icon: summary.runningTasks > 0 ? "LoaderCircle" : "Terminal",
+      icon: summary.runningTasks > 0 ? RunningPillIcon : "Terminal",
     });
   }
 
@@ -90,6 +98,7 @@ export function attachComposerPills(client: PluginClientContext): () => void {
   };
 
   const handle = client.subscribe(watchSummariesSub, {}, ({ agents }) => {
+    setAgentSummaries(agents);
     const seen = new Set<string>();
 
     for (const summary of agents) {
@@ -141,6 +150,7 @@ export function attachComposerPills(client: PluginClientContext): () => void {
 
   return () => {
     handle();
+    clearAgentSummaries();
     for (const entry of registrations.values()) {
       entry.registration.remove();
     }
