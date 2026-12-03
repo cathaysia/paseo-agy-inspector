@@ -12,6 +12,36 @@ import type {
 const DARK_RUNNING_COLOR = "#5caaf6";
 const LIGHT_RUNNING_COLOR = "#268ae0";
 
+// Paseo's `PluginPopoverSurface` caps popovers at `maxWidth={420}` with a 1px
+// border on each side and 12px `PluginPopoverContent` padding (394px inner max).
+const POPOVER_CONTENT_WIDTH = 388;
+
+export function resolveInspectorContainerWidth(
+  mode: "popover" | "panel",
+  compact: boolean,
+): number | "100%" | undefined {
+  if (mode !== "popover") return undefined;
+  return compact ? "100%" : POPOVER_CONTENT_WIDTH;
+}
+
+export interface WorkflowLayoutConfig {
+  narrow: boolean;
+  defaultViewMode: "lanes" | "list";
+  columnWidth: number;
+}
+
+export function resolveWorkflowLayout(
+  mode: "popover" | "panel" | "timeline",
+  compact: boolean,
+): WorkflowLayoutConfig {
+  const narrow = compact || mode === "popover";
+  return {
+    narrow,
+    defaultViewMode: narrow ? "list" : "lanes",
+    columnWidth: narrow ? 220 : 248,
+  };
+}
+
 function parseColorRgb(color: string): [number, number, number] | null {
   const trimmed = color.trim();
   const hex = /^#(?:([0-9a-fA-F]{3})|([0-9a-fA-F]{6}))$/.exec(trimmed);

@@ -15,13 +15,14 @@ import {
 } from "./client/timeline-cards";
 import { transformAgyToolCall } from "./client/transformers";
 
-function AgyInspectorPanel({ params, workspaceId, theme }: PluginAgentPanelProps) {
+function AgyInspectorPanel({ params, workspaceId, theme, layout }: PluginAgentPanelProps) {
   return (
     <InspectorView
       agentId={params.agentId}
       workspaceId={workspaceId}
       theme={theme}
       mode="panel"
+      compact={layout.compact}
     />
   );
 }

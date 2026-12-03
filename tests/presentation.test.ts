@@ -8,7 +8,9 @@ import {
   isLiveWorkflowCall,
   matchWorkflowForCall,
   parseHexLuminance,
+  resolveInspectorContainerWidth,
   resolveRunningColor,
+  resolveWorkflowLayout,
   resolveWorkflowPhaseStatus,
   statusTint,
   summarizeStepList,
@@ -716,6 +718,72 @@ describe("client presentation helpers", () => {
     assert.equal(matchWorkflowForCall([olderCompletedWf], { description: "Audit" }), olderCompletedWf);
     assert.equal(matchWorkflowForCall(workflows, { description: "Missing" }), undefined);
     assert.equal(matchWorkflowForCall([], { description: "Audit" }), undefined);
+  });
+
+  it("resolves inspector container width within Paseo PluginPopoverSurface bounds across modes", () => {
+    // Independent host spec: Paseo PluginPopoverSurface maxWidth=420,
+    // 1px border*2 + 12px PluginPopoverContent padding*2 = 26px.
+    const PASEO_SURFACE_INNER_MAX_WIDTH = 420 - 2 * (1 + 12);
+    // WorkflowCard compact horizontal chrome: 1px border*2 + 10px body padding*2 = 22px.
+    const WORKFLOW_CARD_COMPACT_CHROME = 2 * (1 + 10);
+    const minUsablePopoverWidth =
+      resolveWorkflowLayout("popover", false).columnWidth + WORKFLOW_CARD_COMPACT_CHROME;
+
+    const desktopPopoverWidth = resolveInspectorContainerWidth("popover", false);
+    assert.equal(typeof desktopPopoverWidth, "number");
+    assert.ok(
+      typeof desktopPopoverWidth === "number" &&
+        Number.isFinite(desktopPopoverWidth) &&
+        desktopPopoverWidth >= minUsablePopoverWidth &&
+        desktopPopoverWidth <= PASEO_SURFACE_INNER_MAX_WIDTH,
+      `expected desktop popover width (${String(desktopPopoverWidth)}) within [${minUsablePopoverWidth}, ${PASEO_SURFACE_INNER_MAX_WIDTH}]`,
+    );
+    assert.equal(resolveInspectorContainerWidth("popover", true), "100%");
+    assert.equal(resolveInspectorContainerWidth("panel", false), undefined);
+    assert.equal(resolveInspectorContainerWidth("panel", true), undefined);
+  });
+
+  it("resolves narrow vs wide workflow layouts and column width invariants across all surface modes", () => {
+    const cases: ReadonlyArray<{
+      mode: "popover" | "panel" | "timeline";
+      compact: boolean;
+      expectedNarrow: boolean;
+      expectedViewMode: "list" | "lanes";
+    }> = [
+      { mode: "popover", compact: false, expectedNarrow: true, expectedViewMode: "list" },
+      { mode: "popover", compact: true, expectedNarrow: true, expectedViewMode: "list" },
+      { mode: "panel", compact: false, expectedNarrow: false, expectedViewMode: "lanes" },
+      { mode: "panel", compact: true, expectedNarrow: true, expectedViewMode: "list" },
+      { mode: "timeline", compact: false, expectedNarrow: false, expectedViewMode: "lanes" },
+      { mode: "timeline", compact: true, expectedNarrow: true, expectedViewMode: "list" },
+    ];
+
+    const narrowWidths = new Set<number>();
+    const wideWidths = new Set<number>();
+
+    for (const { mode, compact, expectedNarrow, expectedViewMode } of cases) {
+      const layout = resolveWorkflowLayout(mode, compact);
+      assert.equal(layout.narrow, expectedNarrow, `${mode} (compact=${compact}) narrow`);
+      assert.equal(
+        layout.defaultViewMode,
+        expectedViewMode,
+        `${mode} (compact=${compact}) defaultViewMode`,
+      );
+      assert.ok(
+        Number.isFinite(layout.columnWidth) && layout.columnWidth > 0,
+        `${mode} (compact=${compact}) columnWidth must be positive and finite`,
+      );
+      (expectedNarrow ? narrowWidths : wideWidths).add(layout.columnWidth);
+    }
+
+    assert.equal(narrowWidths.size, 1, "all narrow layouts should share one column width");
+    assert.equal(wideWidths.size, 1, "all wide layouts should share one column width");
+    const [narrowWidth] = narrowWidths;
+    const [wideWidth] = wideWidths;
+    assert.ok(
+      narrowWidth < wideWidth,
+      `expected narrow columnWidth (${narrowWidth}) < wide columnWidth (${wideWidth})`,
+    );
   });
 });
 

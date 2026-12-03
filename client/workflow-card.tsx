@@ -7,6 +7,7 @@ import {
   computeWorkflowProgress,
   formatWorkflowElapsed,
   resolveRunningColor,
+  resolveWorkflowLayout,
   statusTint,
   withAlpha,
 } from "./presentation";
@@ -32,6 +33,7 @@ export interface WorkflowCardProps {
   expanded: boolean;
   busy: boolean;
   compact?: boolean;
+  defaultViewMode?: StageViewMode;
   columnWidth?: number;
   rawLog?: string;
   onToggle: () => void;
@@ -45,7 +47,8 @@ export function WorkflowCard({
   expanded,
   busy,
   compact = false,
-  columnWidth = 236,
+  defaultViewMode,
+  columnWidth,
   rawLog,
   onToggle,
   onRefreshLog,
@@ -53,7 +56,11 @@ export function WorkflowCard({
 }: WorkflowCardProps) {
   const c = theme.colors;
   const toast = useToast();
-  const [viewMode, setViewMode] = useState<StageViewMode>(compact ? "list" : "lanes");
+  const fallbackLayout = resolveWorkflowLayout("panel", compact);
+  const resolvedColumnWidth = columnWidth ?? fallbackLayout.columnWidth;
+  const [viewModeOverride, setViewModeOverride] = useState<StageViewMode | null>(null);
+  const viewMode: StageViewMode =
+    viewModeOverride ?? defaultViewMode ?? fallbackLayout.defaultViewMode;
   const [showRawLog, setShowRawLog] = useState(false);
 
   const runningColor = resolveRunningColor(theme);
@@ -82,6 +89,9 @@ export function WorkflowCard({
   const styles = useMemo(
     () => ({
       card: {
+        width: "100%" as const,
+        maxWidth: "100%" as const,
+        minWidth: 0,
         borderRadius: 10,
         backgroundColor: c.surface1,
         borderWidth: 1,
@@ -96,13 +106,27 @@ export function WorkflowCard({
         gap: 8,
         paddingHorizontal: 11,
         paddingVertical: 10,
+        minWidth: 0,
+      },
+      headerCompact: {
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+        gap: 7,
+        minWidth: 0,
+      },
+      headerCompactTop: {
+        flexDirection: "row" as const,
+        alignItems: "center" as const,
+        justifyContent: "space-between" as const,
+        gap: 8,
+        minWidth: 0,
       },
       headerLead: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
         gap: 9,
         flex: 1,
-        minWidth: 160,
+        minWidth: compact ? 0 : 160,
       },
       iconBox: {
         width: 28,
@@ -159,8 +183,9 @@ export function WorkflowCard({
             : runningColor,
       },
       body: {
-        padding: 11,
-        gap: 10,
+        padding: compact ? 10 : 11,
+        gap: compact ? 8 : 10,
+        minWidth: 0,
       },
       metaText: {
         color: c.foregroundMuted,
@@ -174,6 +199,7 @@ export function WorkflowCard({
         backgroundColor: statusTint(c.statusDanger, theme),
         borderWidth: 1,
         borderColor: withAlpha(c.statusDanger, 0.38),
+        minWidth: 0,
       },
       errorHeader: {
         flexDirection: "row" as const,
@@ -197,6 +223,7 @@ export function WorkflowCard({
         backgroundColor: c.surface0,
         borderWidth: 1,
         borderColor: c.border,
+        minWidth: 0,
       },
       logText: {
         color: c.foreground,
@@ -248,66 +275,100 @@ export function WorkflowCard({
         borderRadius: 5,
         alignItems: "center" as const,
         justifyContent: "center" as const,
+        flexShrink: 0,
       },
     }),
-    [c, theme, isFailed, accentColor, progress.progressPct, workflow.status, runningColor],
+    [c, theme, compact, isFailed, accentColor, progress.progressPct, workflow.status, runningColor],
+  );
+
+  const leadContent = (
+    <>
+      <View style={styles.iconBox}>
+        <Icon name={isFailed ? "Wrench" : "Workflow"} size={14} color={accentColor} />
+      </View>
+      <View style={styles.titleBlock}>
+        <View style={styles.titleRow}>
+          <Text style={styles.title} numberOfLines={1}>
+            {workflow.description}
+          </Text>
+          <WorkflowMetaChip theme={theme} label={shortTaskId ?? "Sync"} />
+        </View>
+        <Text style={[TABULAR_NUMS, styles.subtitle]} numberOfLines={1}>
+          {subtitle}
+        </Text>
+      </View>
+    </>
+  );
+
+  const statusAndActionControls = (
+    <>
+      <WorkflowStatusPill theme={theme} status={workflow.status} />
+      {expanded ? (
+        <StageViewToggle theme={theme} mode={viewMode} onChange={setViewModeOverride} />
+      ) : null}
+      {isRunning && workflow.taskId && onStop ? (
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          style={styles.dangerButton}
+          onPress={onStop}
+        >
+          <Icon name="Square" size={11} color={c.statusDanger} />
+          <Text style={styles.dangerText}>{busy ? "Stopping…" : "Stop"}</Text>
+        </Pressable>
+      ) : null}
+    </>
+  );
+
+  const chevronControl = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={expanded ? "Collapse workflow" : "Expand workflow"}
+      onPress={onToggle}
+      style={styles.chevronButton}
+    >
+      <Icon
+        name={expanded ? "ChevronDown" : "ChevronRight"}
+        size={14}
+        color={c.foregroundMuted}
+      />
+    </Pressable>
   );
 
   return (
     <View style={styles.card}>
-      <View style={styles.header}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityState={{ expanded }}
-          onPress={onToggle}
-          style={styles.headerLead}
-        >
-          <View style={styles.iconBox}>
-            <Icon name={isFailed ? "Wrench" : "Workflow"} size={14} color={accentColor} />
-          </View>
-          <View style={styles.titleBlock}>
-            <View style={styles.titleRow}>
-              <Text style={styles.title} numberOfLines={1}>
-                {workflow.description}
-              </Text>
-              <WorkflowMetaChip theme={theme} label={shortTaskId ?? "Sync"} />
-            </View>
-            <Text style={[TABULAR_NUMS, styles.subtitle]} numberOfLines={1}>
-              {subtitle}
-            </Text>
-          </View>
-        </Pressable>
-
-        <View style={styles.headerControls}>
-          <WorkflowStatusPill theme={theme} status={workflow.status} />
-          {expanded ? (
-            <StageViewToggle theme={theme} mode={viewMode} onChange={setViewMode} />
-          ) : null}
-          {isRunning && workflow.taskId && onStop ? (
+      {compact ? (
+        <View style={styles.headerCompact}>
+          <View style={styles.headerCompactTop}>
             <Pressable
               accessibilityRole="button"
-              disabled={busy}
-              style={styles.dangerButton}
-              onPress={onStop}
+              accessibilityState={{ expanded }}
+              onPress={onToggle}
+              style={styles.headerLead}
             >
-              <Icon name="Square" size={11} color={c.statusDanger} />
-              <Text style={styles.dangerText}>{busy ? "Stopping…" : "Stop"}</Text>
+              {leadContent}
             </Pressable>
-          ) : null}
+            {chevronControl}
+          </View>
+          <View style={styles.headerControls}>{statusAndActionControls}</View>
+        </View>
+      ) : (
+        <View style={styles.header}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={expanded ? "Collapse workflow" : "Expand workflow"}
+            accessibilityState={{ expanded }}
             onPress={onToggle}
-            style={styles.chevronButton}
+            style={styles.headerLead}
           >
-            <Icon
-              name={expanded ? "ChevronDown" : "ChevronRight"}
-              size={14}
-              color={c.foregroundMuted}
-            />
+            {leadContent}
           </Pressable>
+
+          <View style={styles.headerControls}>
+            {statusAndActionControls}
+            {chevronControl}
+          </View>
         </View>
-      </View>
+      )}
 
       <View style={styles.progressTrack}>
         <View style={styles.progressFill} />
@@ -330,7 +391,7 @@ export function WorkflowCard({
 
           <WorkflowStageView
             mode={viewMode}
-            columnWidth={columnWidth}
+            columnWidth={resolvedColumnWidth}
             theme={theme}
             phases={workflow.phases}
             workflowStatus={workflow.status}

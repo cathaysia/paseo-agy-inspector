@@ -141,6 +141,7 @@ export function WorkflowStatusPill({
         backgroundColor: statusTint(fg, theme),
         borderWidth: 1,
         borderColor: withAlpha(fg, 0.28),
+        flexShrink: 0,
       }}
     >
       {status === "running" ? (
@@ -194,6 +195,7 @@ export function WorkflowMetaChip({
         borderWidth: 1,
         borderColor: tone ? withAlpha(tone, 0.26) : c.border,
         maxWidth: "100%",
+        minWidth: 0,
       }}
     >
       {icon ? <Icon name={icon} size={10} color={fg} /> : null}
@@ -207,6 +209,7 @@ export function WorkflowMetaChip({
             fontWeight: "500",
             color: fg,
             fontFamily: mono ? MONO_FONT : undefined,
+            flexShrink: 1,
           },
         ]}
       >
@@ -422,7 +425,8 @@ function WorkflowWorkerTile({
   const snippet = isRunning ? agent.lastActivity : agent.resultPreview ?? agent.lastActivity;
 
   const containerStyle: ViewStyle = {
-    ...(fillRow ? { flex: 1, minWidth: 0 } : { width: "100%" }),
+    ...(fillRow ? { flex: 1, minWidth: 0 } : { width: "100%", minWidth: 0 }),
+    maxWidth: "100%",
     backgroundColor: expanded ? c.surface1 : c.surface0,
     borderRadius: 8,
     padding: 9,
@@ -487,6 +491,7 @@ function WorkflowWorkerTile({
             paddingVertical: 2,
             borderRadius: 5,
             backgroundColor: statusTint(visual.color, theme),
+            flexShrink: 0,
           }}
         >
           <Text
@@ -525,6 +530,7 @@ function WorkflowWorkerTile({
             paddingVertical: 5,
             borderWidth: 1,
             borderColor: withAlpha(c.border, 0.7),
+            minWidth: 0,
           }}
         >
           <Text
@@ -675,11 +681,13 @@ export function WorkflowStageSwimlanes({
   return (
     <ScrollView
       horizontal
+      nestedScrollEnabled
       showsHorizontalScrollIndicator
+      style={{ width: "100%", maxWidth: "100%", flexGrow: 0, flexShrink: 0 }}
       contentContainerStyle={{
         flexDirection: "row",
         alignItems: "flex-start",
-        paddingBottom: 4,
+        paddingBottom: 6,
       }}
     >
       {phases.map((phase, idx) => {
@@ -716,11 +724,12 @@ export function WorkflowStageSwimlanes({
         return (
           <View
             key={`${idx}:${laneTitle}`}
-            style={{ flexDirection: "row", alignItems: "flex-start" }}
+            style={{ flexDirection: "row", alignItems: "flex-start", flexShrink: 0 }}
           >
             <View
               style={{
                 width: columnWidth,
+                flexShrink: 0,
                 borderRadius: 9,
                 backgroundColor: c.surface1,
                 borderWidth: 1,
@@ -792,7 +801,7 @@ export function WorkflowStageSwimlanes({
                   <Text
                     style={[
                       TABULAR_NUMS,
-                      { fontSize: 10.5, fontWeight: "600", color: fg },
+                      { fontSize: 10.5, fontWeight: "600", color: fg, flexShrink: 0 },
                     ]}
                   >
                     #{idx + 1}
@@ -853,6 +862,7 @@ export function WorkflowStageSwimlanes({
               <View
                 style={{
                   width: 24,
+                  flexShrink: 0,
                   paddingTop: 22,
                   alignItems: "center",
                   justifyContent: "center",
@@ -917,7 +927,10 @@ export function WorkflowStagePipeline({
         const stageTitle = phase.name || (phases.length === 1 ? "Execution" : `Stage ${idx + 1}`);
 
         return (
-          <View key={`${idx}:${stageTitle}`} style={{ flexDirection: "row", gap: 10 }}>
+          <View
+            key={`${idx}:${stageTitle}`}
+            style={{ flexDirection: "row", gap: 10, width: "100%", minWidth: 0 }}
+          >
             <View style={{ width: 16, alignItems: "center", paddingTop: 10 }}>
               {pStatus === "running" ? (
                 <StatusRing color={runningColor} ringSize={11} frameSize={14} />
@@ -986,6 +999,8 @@ export function WorkflowStagePipeline({
                       lineHeight: 17,
                       fontWeight: "600",
                       color: pStatus === "failed" ? c.statusDanger : c.foreground,
+                      flexShrink: 1,
+                      maxWidth: "100%",
                     }}
                   >
                     Stage {idx + 1}: {stageTitle}
@@ -994,7 +1009,13 @@ export function WorkflowStagePipeline({
                     numberOfLines={1}
                     style={[
                       TABULAR_NUMS,
-                      { fontSize: 11.5, lineHeight: 16, color: c.foregroundMuted },
+                      {
+                        fontSize: 11.5,
+                        lineHeight: 16,
+                        color: c.foregroundMuted,
+                        flexShrink: 1,
+                        maxWidth: "100%",
+                      },
                     ]}
                   >
                     · {formatLaneSummary(phase, pStatus)}
@@ -1025,7 +1046,7 @@ export function WorkflowStagePipeline({
                         phase.agents,
                         compact || phase.agents.length === 1 ? 1 : 2,
                       ).map((row, rowIdx) => (
-                        <View key={rowIdx} style={{ flexDirection: "row", gap: 8 }}>
+                        <View key={rowIdx} style={{ flexDirection: "row", gap: 8, minWidth: 0 }}>
                           {row.map((agent, aIdx) => {
                             const key =
                               agent.conversationId ?? `${idx}:${rowIdx}:${aIdx}:${agent.role}`;

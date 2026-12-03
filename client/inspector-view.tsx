@@ -15,7 +15,11 @@ import type {
   BackgroundTaskItem,
   SubagentItem,
 } from "../shared/schemas";
-import { resolveRunningColor } from "./presentation";
+import {
+  resolveInspectorContainerWidth,
+  resolveRunningColor,
+  resolveWorkflowLayout,
+} from "./presentation";
 import { getAgentSnapshot } from "./snapshot-store";
 import { StatusRing, TaskListRow } from "./status-indicators";
 import { WorkflowCard } from "./workflow-card";
@@ -200,14 +204,9 @@ export function InspectorView({
     () => ({
       container: {
         flex: mode === "panel" ? 1 : undefined,
-        width:
-          mode === "popover"
-            ? compact
-              ? ("100%" as const)
-              : section === "workflows"
-                ? 560
-                : 388
-            : undefined,
+        width: resolveInspectorContainerWidth(mode, compact),
+        maxWidth: mode === "popover" ? ("100%" as const) : undefined,
+        minWidth: 0,
         backgroundColor: mode === "panel" ? theme.colors.surface0 : undefined,
         padding: mode === "panel" ? 14 : 0,
         gap: 10,
@@ -217,21 +216,26 @@ export function InspectorView({
         alignItems: "center" as const,
         justifyContent: "space-between" as const,
         gap: 8,
+        minWidth: 0,
       },
       headerTitleRow: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
         gap: 6,
+        flex: 1,
+        minWidth: 0,
       },
       title: {
         color: theme.colors.foreground,
         fontSize: 14,
         fontWeight: "600" as const,
+        flexShrink: 1,
       },
       headerActions: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
         gap: 6,
+        flexShrink: 0,
       },
       iconButton: {
         flexDirection: "row" as const,
@@ -284,6 +288,7 @@ export function InspectorView({
       list: {
         gap: 8,
         paddingBottom: mode === "panel" ? 12 : 2,
+        minWidth: 0,
       },
       empty: {
         color: theme.colors.foregroundMuted,
@@ -305,18 +310,21 @@ export function InspectorView({
         borderWidth: 1,
         borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface1,
+        minWidth: 0,
       },
       cardRow: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
         justifyContent: "space-between" as const,
         gap: 8,
+        minWidth: 0,
       },
       cardTitleRow: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
         gap: 6,
         flex: 1,
+        minWidth: 0,
       },
       cardTitle: {
         color: theme.colors.foreground,
@@ -333,6 +341,7 @@ export function InspectorView({
         paddingHorizontal: 6,
         paddingVertical: 2,
         borderRadius: 5,
+        flexShrink: 0,
       },
       pillText: {
         fontSize: 11,
@@ -373,6 +382,7 @@ export function InspectorView({
         backgroundColor: theme.colors.surface0,
         borderWidth: 1,
         borderColor: theme.colors.border,
+        minWidth: 0,
       },
       logText: {
         color: theme.colors.foreground,
@@ -383,6 +393,7 @@ export function InspectorView({
       actionBar: {
         flexDirection: "row" as const,
         alignItems: "center" as const,
+        flexWrap: "wrap" as const,
         gap: 8,
         paddingTop: 2,
       },
@@ -403,7 +414,7 @@ export function InspectorView({
         fontWeight: "600" as const,
       },
     }),
-    [mode, compact, section, theme, stepsDone, steps.length, runningColor],
+    [mode, compact, theme, stepsDone, steps.length, runningColor],
   );
 
   const tabItems: { id: InspectorTab; label: string; icon: string; running: boolean }[] = [
@@ -686,6 +697,7 @@ export function InspectorView({
     }
     if (activeTab === "tasks") return renderTasks();
     if (activeTab === "workflows") {
+      const workflowLayout = resolveWorkflowLayout(mode, compact);
       return workflows.length > 0 ? (
         workflows.map((workflow, index) => {
           const defaultExpanded = workflow.status === "running" || index === 0;
@@ -699,8 +711,9 @@ export function InspectorView({
               workflow={workflow}
               theme={theme}
               expanded={isExpanded}
-              compact={compact}
-              columnWidth={mode === "popover" ? 236 : 248}
+              compact={workflowLayout.narrow}
+              defaultViewMode={workflowLayout.defaultViewMode}
+              columnWidth={workflowLayout.columnWidth}
               busy={workflow.taskId !== undefined && busyId === workflow.taskId}
               rawLog={workflow.taskId ? fullLogs[workflow.taskId] : undefined}
               onToggle={() =>
@@ -764,7 +777,9 @@ export function InspectorView({
       <View style={styles.header}>
         <View style={styles.headerTitleRow}>
           <Icon name={headerMeta.icon} size={15} color={theme.colors.foregroundMuted} />
-          <Text style={styles.title}>{headerMeta.title}</Text>
+          <Text style={styles.title} numberOfLines={1}>
+            {headerMeta.title}
+          </Text>
         </View>
         <View style={styles.headerActions}>
           {mode === "popover" && onPinPanel ? (

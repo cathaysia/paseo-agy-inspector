@@ -17,6 +17,7 @@ import {
   isLiveWorkflowCall,
   matchWorkflowForCall,
   resolveRunningColor,
+  resolveWorkflowLayout,
   statusTint,
   summarizeStepList,
   withAlpha,
@@ -364,11 +365,13 @@ export function AgyWorkflowCallCard({
 }: PluginTimelineItemProps<WorkflowCallData>) {
   const { description, script, scriptPath, status, taskId } = item.data;
   const compact = layout?.compact === true;
+  const workflowLayout = resolveWorkflowLayout("timeline", compact);
   const c = theme.colors;
   const toast = useToast();
   const stopTask = useRpc(stopTaskRpc);
 
-  const [viewMode, setViewMode] = useState<StageViewMode>(compact ? "list" : "lanes");
+  const [viewModeOverride, setViewModeOverride] = useState<StageViewMode | null>(null);
+  const viewMode: StageViewMode = viewModeOverride ?? workflowLayout.defaultViewMode;
   const [showScript, setShowScript] = useState(false);
   const [stopping, setStopping] = useState(false);
 
@@ -543,7 +546,7 @@ export function AgyWorkflowCallCard({
           }}
         >
           <WorkflowStatusPill theme={theme} status={resolvedStatus} />
-          <StageViewToggle theme={theme} mode={viewMode} onChange={setViewMode} />
+          <StageViewToggle theme={theme} mode={viewMode} onChange={setViewModeOverride} />
           {scriptPreview ? (
             <Pressable
               accessibilityRole="button"
@@ -617,16 +620,16 @@ export function AgyWorkflowCallCard({
         />
       </View>
 
-      <View style={{ padding: 12, gap: 10 }}>
+      <View style={{ padding: 12, gap: 10, minWidth: 0 }}>
         <WorkflowStageView
           mode={viewMode}
-          columnWidth={248}
+          columnWidth={workflowLayout.columnWidth}
           theme={theme}
           phases={phases}
           workflowStatus={resolvedStatus}
           currentPhase={currentPhase}
           resetKey={matchedWorkflow?.id ?? description}
-          compact={compact}
+          compact={workflowLayout.narrow}
         />
 
         {showScript && scriptPreview ? (
