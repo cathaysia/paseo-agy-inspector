@@ -1,11 +1,43 @@
-import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { type PluginTimelineItemProps, useRpc } from "@getpaseo/plugin/client";
+import { Icon, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useMemo, useState } from "react";
-import { Pressable, Text, View } from "react-native";
-import type { StepListData, SubagentCallData } from "../shared/schemas";
-import { isLiveInProgressSnapshot, resolveRunningColor, summarizeStepList } from "./presentation";
+import { Platform, Pressable, Text, View, type TextStyle } from "react-native";
+import { stopTaskRpc } from "../shared/contracts";
+import { extractFileBasename } from "../shared/parsers";
+import type {
+  StepListData,
+  SubagentCallData,
+  WorkflowCallData,
+  WorkflowItem,
+} from "../shared/schemas";
+import {
+  computeWorkflowProgress,
+  formatWorkflowElapsed,
+  isLiveInProgressSnapshot,
+  isLiveWorkflowCall,
+  matchWorkflowForCall,
+  resolveRunningColor,
+  statusTint,
+  summarizeStepList,
+  withAlpha,
+} from "./presentation";
+import { useAgentSnapshot } from "./snapshot-store";
 import { StatusRing, TaskListRow } from "./status-indicators";
 import { useAgentSummary } from "./summary-store";
+import {
+  StageViewToggle,
+  WorkflowMetaChip,
+  WorkflowStageView,
+  WorkflowStatusPill,
+  type StageViewMode,
+} from "./workflow-swimlanes";
+
+const TABULAR_NUMS: TextStyle = { fontVariant: ["tabular-nums"] };
+const MONO_FONT: string = Platform.select({
+  ios: "Menlo",
+  android: "monospace",
+  default: "monospace",
+});
 
 export function AgyStepListCard({
   agentId,
@@ -320,6 +352,403 @@ export function AgySubagentCallCard({ item, theme }: PluginTimelineItemProps<Sub
           ) : null}
         </Pressable>
       ) : null}
+    </View>
+  );
+}
+
+export function AgyWorkflowCallCard({
+  agentId,
+  item,
+  theme,
+  layout,
+}: PluginTimelineItemProps<WorkflowCallData>) {
+  const { description, script, scriptPath, status, taskId } = item.data;
+  const compact = layout?.compact === true;
+  const c = theme.colors;
+  const toast = useToast();
+  const stopTask = useRpc(stopTaskRpc);
+
+  const [viewMode, setViewMode] = useState<StageViewMode>(compact ? "list" : "lanes");
+  const [showScript, setShowScript] = useState(false);
+  const [stopping, setStopping] = useState(false);
+
+  const liveSummary = useAgentSummary(agentId);
+  const snapshot = useAgentSnapshot(agentId);
+  const matchedWorkflow = useMemo(
+    () => (snapshot ? matchWorkflowForCall(snapshot.workflows, item.data) : undefined),
+    [snapshot, item.data],
+  );
+
+  const liveSummaryMatch = isLiveWorkflowCall(description, liveSummary);
+  const resolvedStatus: WorkflowItem["status"] = matchedWorkflow
+    ? matchedWorkflow.status
+    : status === "running" || liveSummaryMatch
+      ? "running"
+      : status === "failed"
+        ? "failed"
+        : status === "canceled"
+          ? "cancelled"
+          : "completed";
+
+  const phases = matchedWorkflow?.phases ?? [];
+  const currentPhase =
+    matchedWorkflow?.currentPhase ??
+    (liveSummaryMatch ? liveSummary?.activeWorkflowPhase ?? undefined : undefined);
+  const resolvedTaskId = matchedWorkflow?.taskId ?? taskId;
+  const isRunning = resolvedStatus === "running";
+  const isFailed = resolvedStatus === "failed";
+  const runningColor = resolveRunningColor(theme);
+  const accentColor = isRunning
+    ? runningColor
+    : isFailed
+      ? c.statusDanger
+      : resolvedStatus === "completed"
+        ? c.statusSuccess
+        : c.statusWarning;
+
+  const progress = useMemo(
+    () =>
+      matchedWorkflow
+        ? computeWorkflowProgress(matchedWorkflow)
+        : {
+            completedStages: 0,
+            totalStages: 0,
+            progressPct: resolvedStatus === "completed" ? 100 : isRunning ? 15 : 0,
+          },
+    [matchedWorkflow, resolvedStatus, isRunning],
+  );
+
+  const elapsed = formatWorkflowElapsed(
+    matchedWorkflow?.startedAt,
+    matchedWorkflow?.finishedAt,
+  );
+  const sourceLabel = scriptPath ? extractFileBasename(scriptPath) || "Script" : "Python";
+  const shortTaskId = resolvedTaskId ? resolvedTaskId.split("/").pop() : undefined;
+  const subtitle = [
+    currentPhase ?? "Antigravity Workflow",
+    progress.totalStages > 0 ? `${progress.completedStages}/${progress.totalStages} stages` : "",
+    elapsed,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const handleStop = useCallback(async () => {
+    if (!resolvedTaskId || stopping) return;
+    setStopping(true);
+    try {
+      const res = await stopTask({ agentId, taskId: resolvedTaskId });
+      toast.show(res.message, { variant: res.ok ? "info" : "warning" });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to stop workflow");
+    } finally {
+      setStopping(false);
+    }
+  }, [agentId, resolvedTaskId, stopTask, stopping, toast]);
+
+  const scriptPreview = script ?? scriptPath ?? "";
+
+  return (
+    <View
+      style={{
+        borderRadius: 10,
+        backgroundColor: c.surface1,
+        borderWidth: 1,
+        borderColor: isFailed ? withAlpha(c.statusDanger, 0.45) : c.border,
+        marginVertical: 4,
+        overflow: "hidden",
+        maxWidth: "100%",
+      }}
+    >
+      <View
+        style={{
+          flexDirection: compact ? "column" : "row",
+          alignItems: compact ? "stretch" : "center",
+          justifyContent: "space-between",
+          gap: 10,
+          paddingHorizontal: 12,
+          paddingTop: 11,
+          paddingBottom: 10,
+        }}
+      >
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 10,
+            flex: 1,
+            minWidth: 0,
+          }}
+        >
+          <View
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 7,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: statusTint(accentColor, theme),
+              borderWidth: 1,
+              borderColor: withAlpha(accentColor, 0.28),
+            }}
+          >
+            <Icon name={isFailed ? "Wrench" : "Workflow"} size={15} color={accentColor} />
+          </View>
+
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 6,
+              }}
+            >
+              <Text
+                numberOfLines={1}
+                style={{
+                  fontSize: 13.5,
+                  lineHeight: 18,
+                  fontWeight: "600",
+                  color: c.foreground,
+                  flexShrink: 1,
+                }}
+              >
+                {description}
+              </Text>
+              <WorkflowMetaChip theme={theme} label={shortTaskId ?? sourceLabel} />
+            </View>
+
+            <Text
+              numberOfLines={1}
+              style={[
+                TABULAR_NUMS,
+                {
+                  fontSize: 11.5,
+                  lineHeight: 16,
+                  color: isFailed ? c.statusDanger : c.foregroundMuted,
+                },
+              ]}
+            >
+              {subtitle}
+            </Text>
+          </View>
+        </View>
+
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: 6,
+          }}
+        >
+          <WorkflowStatusPill theme={theme} status={resolvedStatus} />
+          <StageViewToggle theme={theme} mode={viewMode} onChange={setViewMode} />
+          {scriptPreview ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={showScript ? "Hide workflow script" : "Show workflow script"}
+              accessibilityState={{ expanded: showScript }}
+              onPress={() => setShowScript((prev) => !prev)}
+              style={{
+                height: 26,
+                paddingHorizontal: 7,
+                borderRadius: 6,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                backgroundColor: showScript ? c.surface2 : c.surface0,
+                borderWidth: 1,
+                borderColor: c.border,
+              }}
+            >
+              <Icon
+                name="Code2"
+                size={12}
+                color={showScript ? c.foreground : c.foregroundMuted}
+              />
+            </Pressable>
+          ) : null}
+          {isRunning && resolvedTaskId ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={stopping}
+              onPress={() => void handleStop()}
+              style={{
+                height: 26,
+                paddingHorizontal: 8,
+                borderRadius: 6,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                backgroundColor: statusTint(c.statusDanger, theme),
+                borderWidth: 1,
+                borderColor: withAlpha(c.statusDanger, 0.35),
+                opacity: stopping ? 0.5 : 1,
+              }}
+            >
+              <Icon name="Square" size={11} color={c.statusDanger} />
+              <Text style={{ fontSize: 11, fontWeight: "600", color: c.statusDanger }}>
+                {stopping ? "Stopping…" : "Stop"}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+
+      <View
+        style={{
+          height: 2,
+          width: "100%",
+          backgroundColor: c.border,
+          overflow: "hidden",
+        }}
+      >
+        <View
+          style={{
+            height: 2,
+            width: `${progress.progressPct}%`,
+            backgroundColor: isFailed
+              ? c.statusDanger
+              : resolvedStatus === "completed"
+                ? c.statusSuccess
+                : runningColor,
+          }}
+        />
+      </View>
+
+      <View style={{ padding: 12, gap: 10 }}>
+        <WorkflowStageView
+          mode={viewMode}
+          columnWidth={248}
+          theme={theme}
+          phases={phases}
+          workflowStatus={resolvedStatus}
+          currentPhase={currentPhase}
+          resetKey={matchedWorkflow?.id ?? description}
+          compact={compact}
+        />
+
+        {showScript && scriptPreview ? (
+          <View
+            style={{
+              borderRadius: 7,
+              padding: 9,
+              gap: 4,
+              backgroundColor: c.surface0,
+              borderWidth: 1,
+              borderColor: c.border,
+            }}
+          >
+            <Text style={{ fontSize: 10.5, fontWeight: "600", color: c.foregroundMuted }}>
+              {scriptPath ? `Script: ${scriptPath}` : "Workflow Script"}
+            </Text>
+            <Text
+              selectable
+              numberOfLines={24}
+              style={{
+                fontSize: 11,
+                lineHeight: 16,
+                color: c.foreground,
+                fontFamily: MONO_FONT,
+              }}
+            >
+              {scriptPreview}
+            </Text>
+          </View>
+        ) : null}
+
+        {matchedWorkflow?.error ? (
+          <View
+            style={{
+              borderRadius: 8,
+              padding: 10,
+              gap: 6,
+              backgroundColor: statusTint(c.statusDanger, theme),
+              borderWidth: 1,
+              borderColor: withAlpha(c.statusDanger, 0.38),
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Icon name="TriangleAlert" size={14} color={c.statusDanger} />
+              <Text style={{ fontSize: 12, fontWeight: "600", color: c.statusDanger }}>
+                Workflow execution failed
+              </Text>
+            </View>
+            <Text
+              selectable
+              numberOfLines={12}
+              style={{
+                fontSize: 11.5,
+                lineHeight: 17,
+                color: c.foreground,
+                fontFamily: MONO_FONT,
+              }}
+            >
+              {matchedWorkflow.error}
+            </Text>
+          </View>
+        ) : null}
+
+        {matchedWorkflow?.output ? (
+          <View
+            style={{
+              borderRadius: 7,
+              padding: 9,
+              gap: 6,
+              backgroundColor: c.surface0,
+              borderWidth: 1,
+              borderColor: c.border,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+              }}
+            >
+              <Text style={{ fontSize: 10.5, fontWeight: "600", color: c.foregroundMuted }}>
+                Output
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  void copyText(matchedWorkflow.output!).then(
+                    () => toast.show("Copied workflow output"),
+                    () => toast.error("Failed to copy output"),
+                  );
+                }}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 6,
+                  paddingVertical: 2,
+                  borderRadius: 4,
+                  backgroundColor: c.surface2,
+                }}
+              >
+                <Icon name="Copy" size={11} color={c.foreground} />
+                <Text style={{ fontSize: 10.5, color: c.foreground }}>Copy</Text>
+              </Pressable>
+            </View>
+            <Text
+              selectable
+              numberOfLines={12}
+              style={{
+                fontSize: 11,
+                lineHeight: 16,
+                color: c.foreground,
+                fontFamily: MONO_FONT,
+              }}
+            >
+              {matchedWorkflow.output}
+            </Text>
+          </View>
+        ) : null}
+      </View>
     </View>
   );
 }

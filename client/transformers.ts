@@ -1,5 +1,10 @@
 import type { PluginTimelineTransformerContribution } from "@getpaseo/plugin/client";
-import { parseStepsValue, parseSubagentCallInput } from "../shared/parsers.ts";
+import {
+  extractWorkflowTaskId,
+  parseStepsValue,
+  parseSubagentCallInput,
+  parseWorkflowCallInput,
+} from "../shared/parsers.ts";
 
 type ToolCallTransformer = PluginTimelineTransformerContribution<"tool_call">["transform"];
 
@@ -32,6 +37,26 @@ export const transformAgyToolCall: ToolCallTransformer = ({ item }) => {
           version: 1,
           data: {
             ...subagent,
+            status: item.status,
+          },
+        },
+      ],
+    };
+  }
+
+  if (item.name === "run_workflow") {
+    const workflow = parseWorkflowCallInput(item.detail.input);
+    if (!workflow) return;
+    const taskId = extractWorkflowTaskId(item.detail.output);
+    return {
+      items: [
+        {
+          type: "plugin",
+          kind: "agy-workflow-call",
+          version: 1,
+          data: {
+            ...workflow,
+            ...(taskId ? { taskId } : {}),
             status: item.status,
           },
         },

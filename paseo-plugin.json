@@ -1,7 +1,7 @@
 {
   "id": "paseo-agy-inspector",
   "name": "Antigravity Inspector",
-  "description": "Surfaces Antigravity (agy) todolists, live subagent activity, and background tasks in Paseo.",
+  "description": "Surfaces Antigravity (agy) todolists, dynamic workflows, live subagent activity, and background tasks in Paseo.",
   "media": [],
   "requirements": {
     "paseo": ">=0.18.1"

@@ -306,6 +306,7 @@ describe("transcript parser", () => {
         tool_calls: [
           { name: "invoke_subagent", args: { Role: '"Worker A"', TypeName: '"research"' } },
           { name: "invoke_subagent", args: { Role: '"Worker B"', TypeName: '"research"' } },
+          { name: "invoke_subagent", args: { Role: '"Worker C"', TypeName: '"research"' } },
         ],
       }),
       JSON.stringify({
@@ -322,23 +323,30 @@ describe("transcript parser", () => {
       }),
       JSON.stringify({
         step_index: 4,
-        type: "SYSTEM_MESSAGE",
+        type: "GENERIC",
         status: "DONE",
-        content:
-          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T10:00:10Z sender=sub-b priority=MESSAGE_PRIORITY_HIGH content=Need input\n</SYSTEM_MESSAGE>",
+        content: 'Created the following subagent:\n{"conversationId":"sub-c"}',
       }),
       JSON.stringify({
         step_index: 5,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T10:00:10Z sender=sub-b priority=MESSAGE_PRIORITY_HIGH content=Need input\n[Message] timestamp=2026-12-02T10:00:11Z sender=sub-c priority=MESSAGE_PRIORITY_HIGH content=Finished early\n</SYSTEM_MESSAGE>",
+      }),
+      JSON.stringify({
+        step_index: 6,
         type: "PLANNER_RESPONSE",
         status: "DONE",
         created_at: "2026-12-02T10:00:20Z",
         tool_calls: [
           { name: "manage_subagents", args: { Action: '"kill"', ConversationIds: '["sub-a"]' } },
           { name: "send_message", args: { Recipient: '"sub-b"', Message: '"Continue"' } },
+          { name: "send_message", args: { Recipient: '"sub-a"', Message: '"Should not revive"' } },
         ],
       }),
       JSON.stringify({
-        step_index: 6,
+        step_index: 7,
         type: "SYSTEM_MESSAGE",
         status: "DONE",
         content:
@@ -349,6 +357,86 @@ describe("transcript parser", () => {
     const parsed = parseParentTranscript(lines);
     assert.equal(parsed.subagents[0].status, "killed");
     assert.equal(parsed.subagents[1].status, "running");
+    assert.equal(parsed.subagents[2].status, "completed");
+
+    const afterKillAll = parseParentTranscript(
+      `${lines}\n${JSON.stringify({
+        step_index: 8,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-02T10:00:30Z",
+        tool_calls: [{ name: "manage_subagents", args: { Action: '"kill_all"' } }],
+      })}`,
+    );
+    assert.equal(afterKillAll.subagents[0].status, "killed");
+    assert.equal(afterKillAll.subagents[1].status, "killed");
+    assert.equal(afterKillAll.subagents[2].status, "completed");
+  });
+
+  it("handles task GENERIC status rows, failed system messages, and cross-conversation isolation", () => {
+    const lines = [
+      JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-02T10:00:00Z",
+        tool_calls: [
+          { name: "run_command", args: { CommandLine: '"echo ok"', IsDaemon: "false" } },
+          { name: "run_command", args: { CommandLine: '"false"', IsDaemon: "false" } },
+          { name: "run_command", args: { CommandLine: '"sleep 5"', IsDaemon: "false" } },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: conv-1/task-1\nTask Description: echo ok",
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: conv-1/task-2\nTask Description: false",
+      }),
+      JSON.stringify({
+        step_index: 4,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: conv-1/task-3\nTask Description: sleep 5",
+      }),
+      JSON.stringify({
+        step_index: 5,
+        type: "GENERIC",
+        status: "RUNNING",
+        content:
+          "Tool is running as a background task with task id: other-conv/task-9\nTask Description: foreign",
+      }),
+      JSON.stringify({
+        step_index: 6,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        created_at: "2026-12-02T10:00:10Z",
+        content:
+          '<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T10:00:10Z sender=conv-1/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task id "conv-1/task-1" finished with result:\nCommand exited with code 0.\n[Message] timestamp=2026-12-02T10:00:11Z sender=conv-1/task-2 priority=MESSAGE_PRIORITY_HIGH content=Task id "conv-1/task-2" failed with result:\nProcess terminated unexpectedly\n</SYSTEM_MESSAGE>',
+      }),
+      JSON.stringify({
+        step_index: 7,
+        type: "GENERIC",
+        status: "DONE",
+        created_at: "2026-12-02T10:00:12Z",
+        content: "Task: conv-1/task-3\nStatus: FAILED",
+      }),
+    ].join("\n");
+
+    const parsed = parseParentTranscript(lines, "conv-1");
+    assert.equal(parsed.backgroundTasks.length, 3);
+    assert.equal(parsed.backgroundTasks[0].status, "completed");
+    assert.equal(parsed.backgroundTasks[0].exitCode, 0);
+    assert.equal(parsed.backgroundTasks[1].status, "failed");
+    assert.equal(parsed.backgroundTasks[2].status, "failed");
   });
 
   it("parses child subagent activity and caps recentSteps at 8 items", () => {
@@ -523,6 +611,10 @@ describe("InspectorStore filesystem integration", () => {
         stepsDone: 0,
         stepsTotal: 1,
         activeStepTitle: "Verify UI",
+        runningWorkflows: 0,
+        totalWorkflows: 0,
+        activeWorkflowDescription: null,
+        activeWorkflowPhase: null,
         runningSubagents: 1,
         totalSubagents: 1,
         runningTasks: 1,

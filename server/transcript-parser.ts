@@ -1,11 +1,23 @@
-import { decodeStringArg, parseStepsValue, parseSubagentCallInput } from "../shared/parsers.ts";
+import {
+  decodeStringArg,
+  parseStepsValue,
+  parseSubagentCallInput,
+  parseWorkflowCallInput,
+} from "../shared/parsers.ts";
 import type {
   BackgroundTaskItem,
   BackgroundTaskKind,
   StepItem,
   SubagentActivityStep,
   SubagentItem,
+  WorkflowItem,
 } from "../shared/schemas.ts";
+import {
+  extractWorkflowError,
+  isWorkflowSystemMessageContent,
+  parseSyncWorkflowResult,
+  parseWorkflowSystemMessage,
+} from "./workflow-parser.ts";
 
 interface RawToolCall {
   name?: string;
@@ -17,6 +29,7 @@ interface RawTranscriptLine {
   source?: string;
   type?: string;
   status?: string;
+  error?: string;
   created_at?: string;
   thinking?: string;
   response?: string;
@@ -26,6 +39,7 @@ interface RawTranscriptLine {
 
 export interface ParsedParentTranscript {
   steps: StepItem[];
+  workflows: WorkflowItem[];
   subagents: SubagentItem[];
   backgroundTasks: BackgroundTaskItem[];
 }
@@ -57,8 +71,16 @@ interface PendingTaskCall {
   startedAt?: string;
 }
 
+interface PendingWorkflowCall {
+  description: string;
+  script?: string;
+  scriptPath?: string;
+  startedAt?: string;
+}
+
 const MAX_RECENT_SUBAGENT_STEPS = 8;
 const MAX_REPLY_PREVIEW_CHARS = 1800;
+const MAX_WORKFLOW_SCRIPT_PREVIEW_CHARS = 2400;
 
 export function parseJsonlLines(content: string): RawTranscriptLine[] {
   const rows: RawTranscriptLine[] = [];
@@ -202,13 +224,9 @@ function inferTaskKind(description: string, call?: PendingTaskCall): BackgroundT
   return "other";
 }
 
-function matchPendingTaskCall(
-  pending: PendingTaskCall[],
-  description: string,
-): PendingTaskCall | undefined {
-  if (pending.length === 0) return undefined;
+function findExactPendingTaskIndex(pending: PendingTaskCall[], description: string): number {
   const lowerDesc = description.toLowerCase();
-  const exactIdx = pending.findIndex((call) => {
+  return pending.findIndex((call) => {
     if (call.toolName === "schedule" && /^(timer|cron):/i.test(description)) {
       return !call.prompt || lowerDesc.includes(call.prompt.slice(0, 24).toLowerCase());
     }
@@ -220,13 +238,41 @@ function matchPendingTaskCall(
     }
     return false;
   });
-  const index = exactIdx >= 0 ? exactIdx : 0;
-  return pending.splice(index, 1)[0];
+}
+
+function findExactPendingWorkflowIndex(
+  pending: PendingWorkflowCall[],
+  description: string,
+): number {
+  const trimmed = description.trim();
+  if (!trimmed) return -1;
+  const lowerDesc = trimmed.toLowerCase();
+  return pending.findIndex((call) => {
+    const callDesc = call.description.trim().toLowerCase();
+    if (callDesc && (lowerDesc === callDesc || lowerDesc.includes(callDesc))) return true;
+    if (call.scriptPath && lowerDesc.includes(call.scriptPath.toLowerCase())) return true;
+    return false;
+  });
+}
+
+function takePendingWorkflowCall(
+  pending: PendingWorkflowCall[],
+  description?: string,
+): PendingWorkflowCall | undefined {
+  if (pending.length === 0) return undefined;
+  if (description) {
+    const exactIdx = findExactPendingWorkflowIndex(pending, description);
+    if (exactIdx >= 0) return pending.splice(exactIdx, 1)[0];
+  }
+  return pending.shift();
 }
 
 interface ParentParseState {
   conversationId?: string;
   steps: StepItem[];
+  pendingWorkflows: PendingWorkflowCall[];
+  workflowsById: Map<string, WorkflowItem>;
+  workflowOrder: string[];
   pendingSubagents: PendingSubagentCall[];
   subagentsById: Map<string, SubagentItem>;
   subagentOrder: string[];
@@ -292,6 +338,22 @@ function applyPlannerToolCalls(row: RawTranscriptLine, state: ParentParseState):
       continue;
     }
 
+    if (call.name === "run_workflow") {
+      const parsed = parseWorkflowCallInput(args);
+      if (parsed) {
+        state.pendingWorkflows.push({
+          description: parsed.description,
+          script: parsed.script
+            ? truncateText(parsed.script, MAX_WORKFLOW_SCRIPT_PREVIEW_CHARS)
+            : undefined,
+          scriptPath: parsed.scriptPath,
+          startedAt: row.created_at,
+        });
+        if (state.pendingWorkflows.length > 24) state.pendingWorkflows.shift();
+      }
+      continue;
+    }
+
     if (call.name === "run_command") {
       state.pendingTaskCalls.push({
         toolName: "run_command",
@@ -321,6 +383,11 @@ function applyPlannerToolCalls(row: RawTranscriptLine, state: ParentParseState):
       const action = decodeStringArg(args.Action)?.trim().toLowerCase();
       const taskId = decodeStringArg(args.TaskId)?.trim();
       if (action === "kill" && taskId) {
+        const workflow = state.workflowsById.get(taskId);
+        if (workflow && workflow.status === "running") {
+          workflow.status = "cancelled";
+          workflow.finishedAt = row.created_at ?? workflow.finishedAt;
+        }
         const task = state.tasksById.get(taskId);
         if (task && task.status === "running") {
           task.status = "cancelled";
@@ -329,6 +396,38 @@ function applyPlannerToolCalls(row: RawTranscriptLine, state: ParentParseState):
       }
     }
   }
+}
+
+function addWorkflowItem(state: ParentParseState, item: WorkflowItem): void {
+  if (state.workflowsById.has(item.id)) return;
+  state.workflowOrder.push(item.id);
+  state.workflowsById.set(item.id, item);
+}
+
+function promoteTaskToWorkflow(
+  state: ParentParseState,
+  taskId: string,
+  description?: string,
+): WorkflowItem | undefined {
+  const existing = state.workflowsById.get(taskId);
+  if (existing) return existing;
+  const task = state.tasksById.get(taskId);
+  if (!task) return undefined;
+  state.tasksById.delete(taskId);
+  const idx = state.taskOrder.indexOf(taskId);
+  if (idx >= 0) state.taskOrder.splice(idx, 1);
+  const promoted: WorkflowItem = {
+    id: taskId,
+    taskId,
+    description: description || task.description,
+    status: task.status,
+    phases: [],
+    startedAt: task.startedAt,
+    finishedAt: task.finishedAt,
+    logPath: task.logPath,
+  };
+  addWorkflowItem(state, promoted);
+  return promoted;
 }
 
 function applyGenericResult(row: RawTranscriptLine, state: ParentParseState): void {
@@ -358,6 +457,46 @@ function applyGenericResult(row: RawTranscriptLine, state: ParentParseState): vo
     return;
   }
 
+  const syncWorkflow =
+    state.pendingWorkflows.length > 0 ? parseSyncWorkflowResult(body) : null;
+  if (syncWorkflow) {
+    const meta = takePendingWorkflowCall(state.pendingWorkflows, syncWorkflow.description);
+    const id = `step-${row.step_index ?? state.workflowOrder.length}`;
+    addWorkflowItem(state, {
+      id,
+      description: syncWorkflow.description || meta?.description || "Workflow",
+      script: meta?.script,
+      scriptPath: meta?.scriptPath,
+      status: "completed",
+      currentPhase: syncWorkflow.parsed.currentPhase,
+      phases: syncWorkflow.parsed.phases,
+      output: syncWorkflow.parsed.output,
+      startedAt: meta?.startedAt ?? row.created_at,
+      finishedAt: row.created_at,
+      logPath: syncWorkflow.parsed.logPath,
+    });
+    return;
+  }
+
+  const syncWorkflowError =
+    state.pendingWorkflows.length > 0 ? extractWorkflowError(body, row.error) : null;
+  if (syncWorkflowError) {
+    const meta = state.pendingWorkflows.shift();
+    const id = `step-${row.step_index ?? state.workflowOrder.length}`;
+    addWorkflowItem(state, {
+      id,
+      description: meta?.description || "Workflow",
+      script: meta?.script,
+      scriptPath: meta?.scriptPath,
+      status: "failed",
+      phases: [],
+      error: syncWorkflowError,
+      startedAt: meta?.startedAt ?? row.created_at,
+      finishedAt: row.created_at,
+    });
+    return;
+  }
+
   const bgMatch = /^Tool is running as a background task with task id:\s*([A-Za-z0-9._-]+\/task-\d+)/.exec(body);
   if (bgMatch) {
     const taskId = bgMatch[1].trim();
@@ -367,7 +506,47 @@ function applyGenericResult(row: RawTranscriptLine, state: ParentParseState): vo
     const descMatch = /\nTask Description:\s*([^\n]+)/.exec(body);
     const logMatch = /\nTask logs are available at:\s*([^\s\n]+)/.exec(body);
     const rawDescription = descMatch?.[1]?.trim();
-    const matchedCall = matchPendingTaskCall(state.pendingTaskCalls, rawDescription ?? "");
+    const logPath = logMatch?.[1]?.trim();
+
+    const exactWorkflowIdx = findExactPendingWorkflowIndex(
+      state.pendingWorkflows,
+      rawDescription ?? "",
+    );
+    const exactTaskIdx = findExactPendingTaskIndex(
+      state.pendingTaskCalls,
+      rawDescription ?? "",
+    );
+    const isWorkflowBg =
+      exactWorkflowIdx >= 0 ||
+      (exactTaskIdx < 0 &&
+        state.pendingWorkflows.length > 0 &&
+        (state.pendingTaskCalls.length === 0 ||
+          !rawDescription ||
+          /^run_workflow\b/i.test(rawDescription)));
+
+    if (isWorkflowBg) {
+      const workflowCall =
+        exactWorkflowIdx >= 0
+          ? state.pendingWorkflows.splice(exactWorkflowIdx, 1)[0]
+          : state.pendingWorkflows.shift();
+      addWorkflowItem(state, {
+        id: taskId,
+        taskId,
+        description: rawDescription || workflowCall?.description || taskId,
+        script: workflowCall?.script,
+        scriptPath: workflowCall?.scriptPath,
+        status: "running",
+        phases: [],
+        startedAt: workflowCall?.startedAt ?? row.created_at,
+        logPath,
+      });
+      return;
+    }
+
+    const matchedCall =
+      exactTaskIdx >= 0
+        ? state.pendingTaskCalls.splice(exactTaskIdx, 1)[0]
+        : state.pendingTaskCalls.shift();
     const description =
       rawDescription || matchedCall?.summary || matchedCall?.command || taskId;
     const kind = inferTaskKind(description, matchedCall);
@@ -380,7 +559,7 @@ function applyGenericResult(row: RawTranscriptLine, state: ParentParseState): vo
         command: matchedCall?.command,
         status: "running",
         startedAt: matchedCall?.startedAt ?? row.created_at,
-        logPath: logMatch?.[1]?.trim(),
+        logPath,
       });
     }
     return;
@@ -388,6 +567,11 @@ function applyGenericResult(row: RawTranscriptLine, state: ParentParseState): vo
 
   const cancelMatch = /^Task\s+"([^"]+)"\s+cancelled\./.exec(body);
   if (cancelMatch) {
+    const workflow = state.workflowsById.get(cancelMatch[1]);
+    if (workflow) {
+      workflow.status = "cancelled";
+      workflow.finishedAt = row.created_at ?? workflow.finishedAt;
+    }
     const task = state.tasksById.get(cancelMatch[1]);
     if (task) {
       task.status = "cancelled";
@@ -398,18 +582,18 @@ function applyGenericResult(row: RawTranscriptLine, state: ParentParseState): vo
 
   const statusMatch = /^Task:\s*([^\s\n]+)\s*\nStatus:\s*([A-Z_]+)/.exec(body);
   if (statusMatch) {
-    const task = state.tasksById.get(statusMatch[1]);
     const reported = statusMatch[2];
-    if (!task) return;
+    const target = state.workflowsById.get(statusMatch[1]) ?? state.tasksById.get(statusMatch[1]);
+    if (!target) return;
     if (reported === "COMPLETED" || reported === "DONE") {
-      task.status = "completed";
-      task.finishedAt = row.created_at ?? task.finishedAt;
+      target.status = "completed";
+      target.finishedAt = row.created_at ?? target.finishedAt;
     } else if (reported === "FAILED" || reported === "ERROR") {
-      task.status = "failed";
-      task.finishedAt = row.created_at ?? task.finishedAt;
+      target.status = "failed";
+      target.finishedAt = row.created_at ?? target.finishedAt;
     } else if (reported === "CANCELLED" || reported === "KILLED") {
-      task.status = "cancelled";
-      task.finishedAt = row.created_at ?? task.finishedAt;
+      target.status = "cancelled";
+      target.finishedAt = row.created_at ?? target.finishedAt;
     }
   }
 }
@@ -429,11 +613,38 @@ function applySystemMessage(row: RawTranscriptLine, state: ParentParseState): vo
       continue;
     }
 
+    let workflow = state.workflowsById.get(msg.sender);
+    if (!workflow && state.tasksById.has(msg.sender) && isWorkflowSystemMessageContent(msg.content)) {
+      workflow = promoteTaskToWorkflow(state, msg.sender);
+    }
+    if (workflow) {
+      const parsedMsg = parseWorkflowSystemMessage(msg.content);
+      if (parsedMsg) {
+        workflow.status = parsedMsg.status;
+        workflow.finishedAt = msg.timestamp ?? row.created_at ?? workflow.finishedAt;
+        if (parsedMsg.description) workflow.description = parsedMsg.description;
+        if (parsedMsg.logPath) workflow.logPath = parsedMsg.logPath;
+        if (parsedMsg.error) workflow.error = parsedMsg.error;
+        if (parsedMsg.parsed) {
+          if (parsedMsg.parsed.phases.length > 0) workflow.phases = parsedMsg.parsed.phases;
+          if (parsedMsg.parsed.currentPhase) workflow.currentPhase = parsedMsg.parsed.currentPhase;
+          if (parsedMsg.parsed.output) workflow.output = parsedMsg.parsed.output;
+        }
+      }
+      continue;
+    }
+
     const task = state.tasksById.get(msg.sender);
     if (!task) continue;
     const exitMatch = /Command exited with code\s+(-?\d+)/.exec(msg.content);
+    const failed = /failed with result:/i.test(msg.content);
     const finished = /finished with result:/i.test(msg.content);
-    if (finished || exitMatch) {
+    if (failed) {
+      const exitCode = exitMatch ? Number(exitMatch[1]) : undefined;
+      task.exitCode = exitCode;
+      task.status = "failed";
+      task.finishedAt = msg.timestamp ?? row.created_at ?? task.finishedAt;
+    } else if (finished || exitMatch) {
       const exitCode = exitMatch ? Number(exitMatch[1]) : undefined;
       task.exitCode = exitCode;
       task.status = exitCode !== undefined && exitCode !== 0 ? "failed" : "completed";
@@ -455,6 +666,9 @@ export function parseParentTranscript(
   const state: ParentParseState = {
     conversationId,
     steps: [],
+    pendingWorkflows: [],
+    workflowsById: new Map(),
+    workflowOrder: [],
     pendingSubagents: [],
     subagentsById: new Map(),
     subagentOrder: [],
@@ -471,6 +685,9 @@ export function parseParentTranscript(
 
   return {
     steps: state.steps,
+    workflows: state.workflowOrder
+      .map((id) => state.workflowsById.get(id))
+      .filter((item): item is WorkflowItem => item !== undefined),
     subagents: state.subagentOrder
       .map((id) => state.subagentsById.get(id))
       .filter((item): item is SubagentItem => item !== undefined),

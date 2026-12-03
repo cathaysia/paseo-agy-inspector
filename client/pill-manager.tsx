@@ -10,6 +10,7 @@ import {
   formatBackgroundPillLabel,
   formatSubagentsPillLabel,
   formatTasksPillLabel,
+  formatWorkflowsPillLabel,
 } from "../shared/parsers";
 import type { AgentSummary } from "../shared/schemas";
 import { type InspectorTab, InspectorView } from "./inspector-view";
@@ -48,6 +49,28 @@ function buildPillDescriptors(summary: AgentSummary): PillDescriptor[] {
         : summary.stepsDone === summary.stepsTotal
           ? "CircleCheck"
           : "ListChecks",
+    });
+  }
+
+  if (summary.totalWorkflows > 0) {
+    const label = formatWorkflowsPillLabel(summary);
+    const activeTitle =
+      summary.runningWorkflows > 0 && summary.activeWorkflowDescription
+        ? summary.activeWorkflowPhase
+          ? `${summary.activeWorkflowDescription} · Phase: ${summary.activeWorkflowPhase}`
+          : `Running: ${summary.activeWorkflowDescription}`
+        : summary.runningWorkflows > 0
+          ? `Workflows (${summary.runningWorkflows} running / ${summary.totalWorkflows} total)`
+          : `Workflows (${summary.totalWorkflows} recorded)`;
+    pills.push({
+      key: `${summary.agentId}:workflows`,
+      id: `agy-workflows-${summary.agentId}`,
+      workspaceId: summary.workspaceId,
+      agentId: summary.agentId,
+      section: "workflows",
+      title: activeTitle,
+      label,
+      icon: summary.runningWorkflows > 0 ? RunningPillIcon : "Workflow",
     });
   }
 
@@ -93,6 +116,7 @@ export function attachComposerPills(client: PluginClientContext): () => void {
 
   const popoverBySection: Record<InspectorTab, ComponentType<PluginButtonContentProps>> = {
     tasks: createSectionPopover(client, "tasks"),
+    workflows: createSectionPopover(client, "workflows"),
     subagents: createSectionPopover(client, "subagents"),
     background: createSectionPopover(client, "background"),
   };

@@ -16,9 +16,11 @@ import type {
   SubagentItem,
 } from "../shared/schemas";
 import { resolveRunningColor } from "./presentation";
+import { getAgentSnapshot } from "./snapshot-store";
 import { StatusRing, TaskListRow } from "./status-indicators";
+import { WorkflowCard } from "./workflow-card";
 
-export type InspectorTab = "tasks" | "subagents" | "background";
+export type InspectorTab = "tasks" | "workflows" | "subagents" | "background";
 
 export interface InspectorViewProps {
   agentId: string;
@@ -33,9 +35,11 @@ export interface InspectorViewProps {
 
 function defaultTab(snapshot: AgentInspectorSnapshot | null): InspectorTab {
   if (!snapshot) return "tasks";
+  if (snapshot.workflows.some((w) => w.status === "running")) return "workflows";
   if (snapshot.subagents.some((s) => s.status === "running")) return "subagents";
   if (snapshot.backgroundTasks.some((t) => t.status === "running")) return "background";
   if (snapshot.steps.length > 0) return "tasks";
+  if (snapshot.workflows.length > 0) return "workflows";
   if (snapshot.subagents.length > 0) return "subagents";
   if (snapshot.backgroundTasks.length > 0) return "background";
   return "tasks";
@@ -96,8 +100,12 @@ export function InspectorView({
   onClose,
   onPinPanel,
 }: InspectorViewProps) {
-  const [snapshot, setSnapshot] = useState<AgentInspectorSnapshot | null>(null);
+  const [rawSnapshot, setRawSnapshot] = useState<AgentInspectorSnapshot | null>(() =>
+    getAgentSnapshot(agentId),
+  );
+  const snapshot = rawSnapshot?.agentId === agentId ? rawSnapshot : getAgentSnapshot(agentId);
   const [selectedTab, setSelectedTab] = useState<InspectorTab | null>(null);
+  const [expandedWorkflows, setExpandedWorkflows] = useState<Record<string, boolean>>({});
   const [expandedSubagents, setExpandedSubagents] = useState<Record<string, boolean>>({});
   const [expandedTasks, setExpandedTasks] = useState<Record<string, boolean>>({});
   const [fullLogs, setFullLogs] = useState<Record<string, string>>({});
@@ -110,11 +118,15 @@ export function InspectorView({
 
   const subscriptionInput = useMemo(() => ({ agentId }), [agentId]);
   const subState = useSubscription(watchAgentInspectorSub, subscriptionInput, (event) => {
-    setSnapshot(event);
+    setRawSnapshot(event);
   });
 
   const activeTab = section ?? selectedTab ?? defaultTab(snapshot);
   const steps = snapshot?.steps ?? [];
+  const workflows = useMemo(
+    () => sortRunningFirst(snapshot?.workflows ?? []),
+    [snapshot?.workflows],
+  );
   const subagents = useMemo(
     () => sortRunningFirst(snapshot?.subagents ?? []),
     [snapshot?.subagents],
@@ -126,6 +138,7 @@ export function InspectorView({
 
   const stepsDone = countCompletedSteps(steps);
   const hasInProgressSteps = steps.some((step) => step.status === "in_progress");
+  const runningWorkflows = workflows.filter((w) => w.status === "running").length;
   const runningSubagents = subagents.filter((s) => s.status === "running").length;
   const runningTasks = tasks.filter((t) => t.status === "running").length;
   const runningColor = resolveRunningColor(theme);
@@ -187,7 +200,14 @@ export function InspectorView({
     () => ({
       container: {
         flex: mode === "panel" ? 1 : undefined,
-        width: mode === "popover" ? (compact ? ("100%" as const) : 388) : undefined,
+        width:
+          mode === "popover"
+            ? compact
+              ? ("100%" as const)
+              : section === "workflows"
+                ? 560
+                : 388
+            : undefined,
         backgroundColor: mode === "panel" ? theme.colors.surface0 : undefined,
         padding: mode === "panel" ? 14 : 0,
         gap: 10,
@@ -228,6 +248,7 @@ export function InspectorView({
       },
       tabs: {
         flexDirection: "row" as const,
+        flexWrap: "wrap" as const,
         gap: 6,
         borderBottomWidth: 1,
         borderBottomColor: theme.colors.border,
@@ -382,7 +403,7 @@ export function InspectorView({
         fontWeight: "600" as const,
       },
     }),
-    [mode, compact, theme, stepsDone, steps.length, runningColor],
+    [mode, compact, section, theme, stepsDone, steps.length, runningColor],
   );
 
   const tabItems: { id: InspectorTab; label: string; icon: string; running: boolean }[] = [
@@ -391,6 +412,17 @@ export function InspectorView({
       label: steps.length > 0 ? `Tasks ${stepsDone}/${steps.length}` : "Tasks",
       icon: "ListChecks",
       running: hasInProgressSteps,
+    },
+    {
+      id: "workflows",
+      label:
+        runningWorkflows > 0
+          ? `Workflows ${runningWorkflows}/${workflows.length}`
+          : workflows.length > 0
+            ? `Workflows (${workflows.length})`
+            : "Workflows",
+      icon: "Workflow",
+      running: runningWorkflows > 0,
     },
     {
       id: "subagents",
@@ -653,6 +685,43 @@ export function InspectorView({
       );
     }
     if (activeTab === "tasks") return renderTasks();
+    if (activeTab === "workflows") {
+      return workflows.length > 0 ? (
+        workflows.map((workflow, index) => {
+          const defaultExpanded = workflow.status === "running" || index === 0;
+          const isExpanded =
+            expandedWorkflows[workflow.id] !== undefined
+              ? expandedWorkflows[workflow.id]
+              : defaultExpanded;
+          return (
+            <WorkflowCard
+              key={workflow.id}
+              workflow={workflow}
+              theme={theme}
+              expanded={isExpanded}
+              compact={compact}
+              columnWidth={mode === "popover" ? 236 : 248}
+              busy={workflow.taskId !== undefined && busyId === workflow.taskId}
+              rawLog={workflow.taskId ? fullLogs[workflow.taskId] : undefined}
+              onToggle={() =>
+                setExpandedWorkflows((prev) => ({
+                  ...prev,
+                  [workflow.id]: !isExpanded,
+                }))
+              }
+              onRefreshLog={
+                workflow.taskId && workflow.logPath
+                  ? () => void handleLoadLog(workflow.taskId!)
+                  : undefined
+              }
+              onStop={workflow.taskId ? () => void handleStopTask(workflow.taskId!) : undefined}
+            />
+          );
+        })
+      ) : (
+        <Text style={styles.empty}>No workflows launched in this session.</Text>
+      );
+    }
     if (activeTab === "subagents") {
       return subagents.length > 0 ? (
         subagents.map(renderSubagentCard)
@@ -673,17 +742,22 @@ export function InspectorView({
           icon: "ListChecks",
           title: steps.length > 0 ? `Tasks (${stepsDone}/${steps.length})` : "Tasks",
         }
-      : section === "subagents"
+      : section === "workflows"
         ? {
-            icon: "Bot",
-            title: subagents.length > 0 ? `Subagents (${subagents.length})` : "Subagents",
+            icon: "Workflow",
+            title: workflows.length > 0 ? `Workflows (${workflows.length})` : "Workflows",
           }
-        : section === "background"
+        : section === "subagents"
           ? {
-              icon: "Terminal",
-              title: tasks.length > 0 ? `Background work (${tasks.length})` : "Background work",
+              icon: "Bot",
+              title: subagents.length > 0 ? `Subagents (${subagents.length})` : "Subagents",
             }
-          : { icon: "ListChecks", title: "Antigravity Inspector" };
+          : section === "background"
+            ? {
+                icon: "Terminal",
+                title: tasks.length > 0 ? `Background work (${tasks.length})` : "Background work",
+              }
+            : { icon: "ListChecks", title: "Antigravity Inspector" };
 
   return (
     <View style={styles.container}>

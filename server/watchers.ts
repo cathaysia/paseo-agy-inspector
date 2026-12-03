@@ -23,6 +23,7 @@ function snapshotFingerprint(snapshot: AgentInspectorSnapshot): string {
   return JSON.stringify({
     sessionId: snapshot.sessionId,
     steps: snapshot.steps,
+    workflows: snapshot.workflows,
     subagents: snapshot.subagents,
     backgroundTasks: snapshot.backgroundTasks,
   });
@@ -268,16 +269,29 @@ export function createStopTaskHandler(store: InspectorStore) {
   return async (input: { agentId: string; taskId: string }, context: PluginHandlerContext) => {
     const { sessionId } = await resolveAgentSession(context.paseo, input.agentId);
     const snapshot = await store.readSnapshot(input.agentId, sessionId);
-    const target = snapshot.backgroundTasks.find((t) => t.taskId === input.taskId);
+    const taskTarget = snapshot.backgroundTasks.find((t) => t.taskId === input.taskId);
+    const workflowTarget = snapshot.workflows.find((w) => w.taskId === input.taskId);
+    const target = taskTarget ?? workflowTarget;
     if (!target || target.status !== "running") {
-      return { ok: false, message: "Background task is no longer running." };
+      return {
+        ok: false,
+        message: workflowTarget
+          ? "Workflow is no longer running."
+          : "Background task is no longer running.",
+      };
     }
+    const subject = workflowTarget ? "running workflow" : "running background task";
     await context.paseo.agents
       .ref(input.agentId)
       .send(
-        `Please stop the running background task immediately by calling manage_task with Action="kill" and TaskId="${input.taskId}".`,
+        `Please stop the ${subject} immediately by calling manage_task with Action="kill" and TaskId="${input.taskId}".`,
       );
-    return { ok: true, message: `Requested stop for ${input.taskId}.` };
+    return {
+      ok: true,
+      message: workflowTarget
+        ? `Requested stop for workflow ${workflowTarget.description}.`
+        : `Requested stop for ${input.taskId}.`,
+    };
   };
 }
 
