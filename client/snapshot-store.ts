@@ -54,6 +54,20 @@ export function getAgentSnapshot(agentId: string): AgentInspectorSnapshot | null
   return entries.get(agentId)?.snapshot ?? null;
 }
 
+export function setAgentSnapshot(
+  agentId: string,
+  snapshot: AgentInspectorSnapshot | null,
+): void {
+  if (!agentId) return;
+  let entry = entries.get(agentId);
+  if (!entry) {
+    entry = { snapshot: null, listeners: new Set(), unsubscribe: null };
+    entries.set(agentId, entry);
+  }
+  entry.snapshot = snapshot;
+  notifyEntry(entry);
+}
+
 export function subscribeAgentSnapshot(agentId: string, listener: () => void): () => void {
   if (!agentId) return () => {};
   let entry = entries.get(agentId);

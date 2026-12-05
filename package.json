@@ -9,7 +9,7 @@
     "type": "git",
     "url": "git+https://github.com/cathaysia/paseo-agy-inspector.git"
   },
-  "homepage": "https://github.com/cathaysia/paseo-agy-inspector#readme",
+  "homepage": "https://cathaysia.github.io/paseo-agy-inspector/",
   "bugs": {
     "url": "https://github.com/cathaysia/paseo-agy-inspector/issues"
   },
@@ -36,15 +36,30 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.ts"
+    "test": "node --test tests/*.test.ts",
+    "storybook": "storybook dev -p 6006",
+    "build-storybook": "storybook build"
   },
   "devDependencies": {
+    "@getpaseo/client": "0.18.1",
     "@getpaseo/plugin": "0.18.1",
+    "@getpaseo/protocol": "0.18.1",
+    "@storybook/addon-a11y": "11.0.2",
+    "@storybook/addon-docs": "11.0.2",
+    "@storybook/addon-themes": "11.0.2",
+    "@storybook/react-vite": "11.0.2",
     "@types/node": "^22.10.0",
     "@types/react": "~19.2.0",
+    "@types/react-dom": "19.2.3",
+    "@vitejs/plugin-react": "4.7.0",
+    "lucide-react": "1.88.0",
     "react": "19.1.0",
+    "react-dom": "19.1.0",
     "react-native": "0.81.5",
+    "react-native-web": "0.21.4",
+    "storybook": "11.0.2",
     "typescript": "^5.9.3",
+    "vite": "7.3.8",
     "zod": "^4.4.3"
   }
 }

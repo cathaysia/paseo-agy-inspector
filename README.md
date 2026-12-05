@@ -2,6 +2,8 @@
 
 A [Paseo](https://paseo.sh) plugin that surfaces internal Antigravity CLI (`agy`) checklists, dynamic workflows, live subagent activity, and background tasks directly in Paseo.
 
+[Open the Storybook preview](https://cathaysia.github.io/paseo-agy-inspector/)
+
 ## Features
 
 - **Separate native-style composer pills**:
@@ -31,6 +33,17 @@ npm install
 npm run typecheck
 npm test
 ```
+
+Preview the plugin UI in Storybook:
+
+```bash
+npm run storybook
+npm run build-storybook
+```
+
+Storybook is published automatically to GitHub Pages from `main` by
+`.github/workflows/pages.yml`. In the repository's **Settings → Pages**, set
+**Source** to **GitHub Actions**.
 
 To test locally in Paseo:
 
